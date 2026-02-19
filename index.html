@@ -1,0 +1,1474 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>웨이브 디펜스 로그라이크</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
+  canvas { display: block; cursor: crosshair; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+// ============================================================
+// === 상수 & 설정 ===
+// ============================================================
+const CONFIG = {
+  CANVAS_WIDTH: 1280,
+  CANVAS_HEIGHT: 720,
+  MAP_TILE_SIZE: 40,
+  BASE_HP: 100,
+  BASE_POSITION: { x: 640, y: 360 },
+  BASE_SIZE: 80,
+  PLAYER_SPEED: 3,
+  PLAYER_HP: 100,
+  PLAYER_ATTACK: 10,
+  PLAYER_ATTACK_RANGE: 120,
+  PLAYER_ATTACK_SPEED: 500,
+  STARTING_GOLD: 50,
+  TOTAL_WAVES: 10,
+  WAVE_SPAWN_INTERVAL: 1000,
+  WAVE_BREAK_TIME: 5000,
+  COLORS: {
+    BACKGROUND: '#2d5a1b',
+    BASE: '#8B4513',
+    PLAYER: '#4169E1',
+    ENEMY_NORMAL: '#DC143C',
+    ENEMY_FAST: '#FF6347',
+    ENEMY_TANK: '#8B0000',
+    ENEMY_BOSS: '#4B0082',
+    TOWER_ARROW: '#DAA520',
+    TOWER_MAGIC: '#9370DB',
+    TOWER_CANNON: '#696969',
+    ALLY_WARRIOR: '#32CD32',
+    ALLY_ARCHER: '#00CED1',
+    GOLD_DROP: '#FFD700',
+    HP_BAR_BG: '#333333',
+    HP_BAR_FILL: '#00FF00',
+    HP_BAR_DAMAGE: '#FF0000',
+    UI_PANEL: 'rgba(0, 0, 0, 0.7)',
+    UI_TEXT: '#FFFFFF',
+    CARD_BG: '#1a1a2e',
+    CARD_BORDER: '#e94560',
+    CARD_HOVER: '#16213e',
+  }
+};
+
+const ENEMY_TYPES = {
+  normal: { name: '일반병', radius: 10, hp: 30, speed: 1.5, attack: 5, attackRange: 15, attackSpeed: 1000, goldDrop: 5, color: CONFIG.COLORS.ENEMY_NORMAL, spawnWeight: 60 },
+  fast:   { name: '정찰병', radius: 8,  hp: 15, speed: 3.0, attack: 3, attackRange: 12, attackSpeed: 800,  goldDrop: 8, color: CONFIG.COLORS.ENEMY_FAST,   spawnWeight: 25 },
+  tank:   { name: '중장갑', radius: 16, hp: 100, speed: 0.8, attack: 15, attackRange: 20, attackSpeed: 1500, goldDrop: 15, color: CONFIG.COLORS.ENEMY_TANK,   spawnWeight: 15 },
+  boss:   { name: '보스',   radius: 25, hp: 500, speed: 0.6, attack: 30, attackRange: 30, attackSpeed: 2000, goldDrop: 100, color: CONFIG.COLORS.ENEMY_BOSS,   spawnWeight: 0 },
+};
+
+const TOWER_TYPES = {
+  arrow:  { name: '화살 타워', cost: 30, radius: 20, attackRange: 150, attack: 8,  attackSpeed: 800,  color: CONFIG.COLORS.TOWER_ARROW,  description: '빠른 공격속도, 단일 대상', splashRadius: 0 },
+  magic:  { name: '마법 타워', cost: 50, radius: 20, attackRange: 120, attack: 15, attackSpeed: 1500, color: CONFIG.COLORS.TOWER_MAGIC,  description: '범위 공격 (반경 60px 스플래시)', splashRadius: 60 },
+  cannon: { name: '캐논 타워', cost: 80, radius: 22, attackRange: 200, attack: 30, attackSpeed: 2500, color: CONFIG.COLORS.TOWER_CANNON, description: '높은 데미지, 느린 공격속도', splashRadius: 0 },
+};
+
+const ALLY_TYPES = {
+  warrior: { name: '전사', cost: 20, radius: 12, hp: 60, speed: 1.2, attack: 8,  attackRange: 30,  attackSpeed: 1000, color: CONFIG.COLORS.ALLY_WARRIOR, description: '근접 전투, 적 경로 차단' },
+  archer:  { name: '궁수', cost: 35, radius: 10, hp: 30, speed: 1.0, attack: 12, attackRange: 130, attackSpeed: 1200, color: CONFIG.COLORS.ALLY_ARCHER,  description: '원거리 공격, 낮은 체력' },
+};
+
+const CARD_POOL = [
+  { id: 'atk_up',        name: '공격력 강화',  icon: '⚔️', description: '공격력 +5',            rarity: 'common', color: '#e74c3c', effect: (p)    => { p.attack += 5; } },
+  { id: 'atk_speed_up',  name: '속사',          icon: '🏹', description: '공격속도 15% 증가',    rarity: 'common', color: '#e67e22', effect: (p)    => { p.attackSpeed = Math.max(200, p.attackSpeed * 0.85); } },
+  { id: 'atk_range_up',  name: '사정거리 확장', icon: '🎯', description: '공격 범위 +30',         rarity: 'rare',   color: '#f39c12', effect: (p)    => { p.attackRange += 30; } },
+  { id: 'crit_chance',   name: '치명타',        icon: '💥', description: '20% 확률로 2배 데미지', rarity: 'rare',   color: '#c0392b', effect: (p)    => { p.critChance = (p.critChance || 0) + 0.2; } },
+  { id: 'piercing',      name: '관통 사격',     icon: '🔱', description: '투사체가 적 2체 관통',  rarity: 'epic',   color: '#8e44ad', effect: (p)    => { p.piercing = (p.piercing || 1) + 1; } },
+  { id: 'hp_up',         name: '체력 강화',     icon: '❤️', description: '최대 HP +30, HP 회복',  rarity: 'common', color: '#27ae60', effect: (p)    => { p.maxHp += 30; p.hp = p.maxHp; } },
+  { id: 'speed_up',      name: '이동속도 증가', icon: '👟', description: '이동속도 +1',            rarity: 'common', color: '#2980b9', effect: (p)    => { p.speed += 1; } },
+  { id: 'hp_regen',      name: '재생력',        icon: '💚', description: '매 초 HP 2 회복',        rarity: 'rare',   color: '#2ecc71', effect: (p)    => { p.hpRegen = (p.hpRegen || 0) + 2; } },
+  { id: 'base_repair',   name: '본진 수리',     icon: '🏠', description: '본진 HP 30 회복',        rarity: 'rare',   color: '#16a085', effect: (p, g) => { g.base.hp = Math.min(g.base.maxHp, g.base.hp + 30); } },
+  { id: 'gold_bonus',    name: '골드 보너스',   icon: '💰', description: '즉시 골드 +50',          rarity: 'common', color: '#f1c40f', effect: (p, g) => { g.gold += 50; } },
+  { id: 'gold_magnet',   name: '골드 자석',     icon: '🧲', description: '골드 획득량 +30%',       rarity: 'rare',   color: '#d4ac0d', effect: (p)    => { p.goldMultiplier = (p.goldMultiplier || 1) + 0.3; } },
+  { id: 'auto_collect',  name: '자동 수집',     icon: '✨', description: '골드 자동 획득 범위 2배', rarity: 'epic',  color: '#ffd700', effect: (p)    => { p.collectRange = (p.collectRange || 50) * 2; } },
+  { id: 'tower_discount',name: '건축 할인',     icon: '🔨', description: '타워/병력 비용 20% 할인',rarity: 'rare',   color: '#95a5a6', effect: (p)    => { p.costDiscount = (p.costDiscount || 0) + 0.2; } },
+  { id: 'tower_boost',   name: '타워 강화',     icon: '🏰', description: '모든 타워 공격력 +5',    rarity: 'epic',   color: '#7f8c8d', effect: (p, g) => { g.towers.forEach(t => { t.attack += 5; }); p.towerBonus = (p.towerBonus || 0) + 5; } },
+  { id: 'ally_boost',    name: '병력 강화',     icon: '🛡️', description: '모든 아군 HP/공격력 +20%', rarity: 'epic', color: '#1abc9c', effect: (p, g) => { g.allies.forEach(a => { a.maxHp = Math.floor(a.maxHp * 1.2); a.hp = a.maxHp; a.attack = Math.floor(a.attack * 1.2); }); p.allyBonus = (p.allyBonus || 0) + 0.2; } },
+];
+
+const WAVE_DATA = [
+  { enemies: { normal: 5 },                            spawnInterval: 1500 },
+  { enemies: { normal: 8,  fast: 2 },                  spawnInterval: 1200 },
+  { enemies: { normal: 10, fast: 3 },                  spawnInterval: 1100 },
+  { enemies: { normal: 8,  fast: 4,  tank: 2 },        spawnInterval: 1000 },
+  { enemies: { normal: 12, fast: 5,  tank: 3,  boss: 1 }, spawnInterval: 900 },
+  { enemies: { normal: 15, fast: 8,  tank: 4 },        spawnInterval: 800 },
+  { enemies: { normal: 18, fast: 10, tank: 5 },        spawnInterval: 750 },
+  { enemies: { normal: 20, fast: 12, tank: 6 },        spawnInterval: 700 },
+  { enemies: { normal: 25, fast: 15, tank: 8 },        spawnInterval: 600 },
+  { enemies: { normal: 20, fast: 10, tank: 5,  boss: 1 }, spawnInterval: 500 },
+];
+
+// ============================================================
+// === 게임 상태 ===
+// ============================================================
+let gameState = {};
+
+function createInitialGameState() {
+  return {
+    phase: 'menu',
+    wave: 0,
+    gold: CONFIG.STARTING_GOLD,
+    score: 0,
+    totalKills: 0,
+    totalGoldEarned: CONFIG.STARTING_GOLD,
+    player: createPlayer(),
+    base: createBase(),
+    enemies: [],
+    towers: [],
+    allies: [],
+    projectiles: [],
+    goldDrops: [],
+    particles: [],
+    buildMode: null,
+    towerSlots: initTowerSlots(CONFIG.BASE_POSITION.x, CONFIG.BASE_POSITION.y),
+    // 웨이브 관련
+    waveEnemyQueue: [],
+    waveSpawnTimer: 0,
+    waveSpawnInterval: 1000,
+    allEnemiesSpawned: false,
+    // 브레이크 타이머
+    breakTimer: 0,
+    // 카드 선택
+    cardChoices: [],
+    hoveredCard: -1,
+    // UI 메시지
+    waveMessage: '',
+    waveMessageTimer: 0,
+    // 통계
+    finalKills: 0,
+    finalGold: 0,
+    finalWave: 0,
+    finalBaseHp: 0,
+    // HP 재생 타이머
+    regenTimer: 0,
+  };
+}
+
+function createPlayer() {
+  return {
+    x: CONFIG.BASE_POSITION.x,
+    y: CONFIG.BASE_POSITION.y - 60,
+    radius: 15,
+    hp: CONFIG.PLAYER_HP,
+    maxHp: CONFIG.PLAYER_HP,
+    attack: CONFIG.PLAYER_ATTACK,
+    attackRange: CONFIG.PLAYER_ATTACK_RANGE,
+    attackSpeed: CONFIG.PLAYER_ATTACK_SPEED,
+    lastAttackTime: 0,
+    speed: CONFIG.PLAYER_SPEED,
+    level: 1,
+    critChance: 0,
+    piercing: 1,
+    hpRegen: 0,
+    goldMultiplier: 1,
+    collectRange: 50,
+    costDiscount: 0,
+    towerBonus: 0,
+    allyBonus: 0,
+  };
+}
+
+function createBase() {
+  return {
+    x: CONFIG.BASE_POSITION.x,
+    y: CONFIG.BASE_POSITION.y,
+    size: CONFIG.BASE_SIZE,
+    hp: CONFIG.BASE_HP,
+    maxHp: CONFIG.BASE_HP,
+  };
+}
+
+// ============================================================
+// === 유틸리티 함수 ===
+// ============================================================
+function dist(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function circleCollision(a, b) {
+  return dist(a, b) < (a.radius + b.radius);
+}
+
+function pointInCircle(px, py, c) {
+  return dist({ x: px, y: py }, c) < c.radius;
+}
+
+function pointInRect(px, py, rx, ry, rw, rh) {
+  return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
+}
+
+function getTowerCost(type) {
+  const base = TOWER_TYPES[type].cost;
+  return Math.floor(base * (1 - (gameState.player.costDiscount || 0)));
+}
+
+function getAllyCost(type) {
+  const base = ALLY_TYPES[type].cost;
+  return Math.floor(base * (1 - (gameState.player.costDiscount || 0)));
+}
+
+function getBuildModeType() {
+  const map = { '1': 'arrow', '2': 'magic', '3': 'cannon', '4': 'warrior', '5': 'archer' };
+  return map[gameState.buildMode] || gameState.buildMode;
+}
+
+// ============================================================
+// === 엔티티 생성 ===
+// ============================================================
+function initTowerSlots(bx, by) {
+  const slots = [];
+  const d = 100;
+  for (let i = 0; i < 8; i++) {
+    const angle = (i / 8) * Math.PI * 2;
+    slots.push({ x: bx + Math.cos(angle) * d, y: by + Math.sin(angle) * d, occupied: false, tower: null, radius: 25 });
+  }
+  return slots;
+}
+
+function getRandomSpawnPosition() {
+  const side = Math.floor(Math.random() * 4);
+  const m = 30;
+  switch (side) {
+    case 0: return { x: Math.random() * CONFIG.CANVAS_WIDTH, y: -m };
+    case 1: return { x: Math.random() * CONFIG.CANVAS_WIDTH, y: CONFIG.CANVAS_HEIGHT + m };
+    case 2: return { x: -m, y: Math.random() * CONFIG.CANVAS_HEIGHT };
+    case 3: return { x: CONFIG.CANVAS_WIDTH + m, y: Math.random() * CONFIG.CANVAS_HEIGHT };
+  }
+}
+
+function createEnemy(type) {
+  const def = ENEMY_TYPES[type];
+  const pos = getRandomSpawnPosition();
+  return {
+    type,
+    x: pos.x, y: pos.y,
+    radius: def.radius,
+    hp: def.hp, maxHp: def.hp,
+    speed: def.speed,
+    attack: def.attack,
+    attackRange: def.attackRange,
+    attackSpeed: def.attackSpeed,
+    lastAttackTime: 0,
+    goldDrop: def.goldDrop,
+    color: def.color,
+    name: def.name,
+    target: null,
+  };
+}
+
+function createTower(type, x, y) {
+  const def = TOWER_TYPES[type];
+  return {
+    type,
+    x, y,
+    radius: def.radius,
+    attackRange: def.attackRange,
+    attack: def.attack + (gameState.player.towerBonus || 0),
+    attackSpeed: def.attackSpeed,
+    lastAttackTime: 0,
+    color: def.color,
+    name: def.name,
+    splashRadius: def.splashRadius,
+  };
+}
+
+function createAlly(type, x, y) {
+  const def = ALLY_TYPES[type];
+  const bonus = gameState.player.allyBonus || 0;
+  return {
+    type,
+    x, y,
+    radius: def.radius,
+    hp: Math.floor(def.hp * (1 + bonus)), maxHp: Math.floor(def.hp * (1 + bonus)),
+    speed: def.speed,
+    attack: Math.floor(def.attack * (1 + bonus)),
+    attackRange: def.attackRange,
+    attackSpeed: def.attackSpeed,
+    lastAttackTime: 0,
+    color: def.color,
+    name: def.name,
+    target: null,
+  };
+}
+
+function createProjectile(from, to, damage, speed, color, splash, piercing) {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  return {
+    x: from.x, y: from.y,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed,
+    damage,
+    radius: 4,
+    color,
+    lifetime: 120,
+    splashRadius: splash || 0,
+    piercing: piercing || 1,
+    hitEnemies: [],
+    fromTower: from.fromTower || false,
+  };
+}
+
+function createParticles(x, y, color, count) {
+  count = count || 8;
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 3;
+    gameState.particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      radius: 2 + Math.random() * 3,
+      color,
+      lifetime: 20 + Math.floor(Math.random() * 20),
+      alpha: 1,
+    });
+  }
+}
+
+function createGoldDrop(x, y, amount) {
+  gameState.goldDrops.push({ x, y, radius: 8, amount, lifetime: 600 });
+}
+
+// ============================================================
+// === 입력 처리 ===
+// ============================================================
+const keys = {};
+let mouseX = 0, mouseY = 0;
+
+function handleKeyDown(e) {
+  keys[e.key.toLowerCase()] = true;
+  // 건설 모드
+  if (gameState.phase === 'playing' || gameState.phase === 'waveBreak') {
+    if (e.key === '1') gameState.buildMode = (gameState.buildMode === '1' ? null : '1');
+    else if (e.key === '2') gameState.buildMode = (gameState.buildMode === '2' ? null : '2');
+    else if (e.key === '3') gameState.buildMode = (gameState.buildMode === '3' ? null : '3');
+    else if (e.key === '4') gameState.buildMode = (gameState.buildMode === '4' ? null : '4');
+    else if (e.key === '5') gameState.buildMode = (gameState.buildMode === '5' ? null : '5');
+    else if (e.key === 'Escape') gameState.buildMode = null;
+  }
+  e.preventDefault && ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key) && e.preventDefault();
+}
+
+function handleKeyUp(e) {
+  keys[e.key.toLowerCase()] = false;
+}
+
+function handleMouseMove(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = CONFIG.CANVAS_WIDTH / rect.width;
+  const scaleY = CONFIG.CANVAS_HEIGHT / rect.height;
+  mouseX = (e.clientX - rect.left) * scaleX;
+  mouseY = (e.clientY - rect.top) * scaleY;
+
+  // 카드 호버
+  if (gameState.phase === 'cardSelect') {
+    gameState.hoveredCard = getHoveredCard(mouseX, mouseY);
+  }
+}
+
+function handleMouseClick(e) {
+  if (e.button === 2) { gameState.buildMode = null; return; }
+
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = CONFIG.CANVAS_WIDTH / rect.width;
+  const scaleY = CONFIG.CANVAS_HEIGHT / rect.height;
+  const cx = (e.clientX - rect.left) * scaleX;
+  const cy = (e.clientY - rect.top) * scaleY;
+
+  if (gameState.phase === 'menu') {
+    // 게임 시작 버튼
+    if (pointInRect(cx, cy, CONFIG.CANVAS_WIDTH/2 - 100, CONFIG.CANVAS_HEIGHT/2 + 20, 200, 50)) {
+      startGame();
+    }
+    return;
+  }
+
+  if (gameState.phase === 'gameOver' || gameState.phase === 'victory') {
+    if (pointInRect(cx, cy, CONFIG.CANVAS_WIDTH/2 - 100, CONFIG.CANVAS_HEIGHT/2 + 80, 200, 50)) {
+      gameState = createInitialGameState();
+    }
+    return;
+  }
+
+  if (gameState.phase === 'cardSelect') {
+    const idx = getHoveredCard(cx, cy);
+    if (idx >= 0 && idx < gameState.cardChoices.length) {
+      applyCard(gameState.cardChoices[idx]);
+      startWaveBreak();
+    }
+    return;
+  }
+
+  if ((gameState.phase === 'playing' || gameState.phase === 'waveBreak') && gameState.buildMode) {
+    tryBuild(cx, cy);
+  }
+}
+
+function handleContextMenu(e) { e.preventDefault(); }
+
+function getHoveredCard(cx, cy) {
+  const count = gameState.cardChoices.length;
+  const cardW = 200, cardH = 280;
+  const gap = 40;
+  const totalW = count * cardW + (count - 1) * gap;
+  const startX = CONFIG.CANVAS_WIDTH / 2 - totalW / 2;
+  const startY = CONFIG.CANVAS_HEIGHT / 2 - cardH / 2;
+  for (let i = 0; i < count; i++) {
+    const x = startX + i * (cardW + gap);
+    if (pointInRect(cx, cy, x, startY, cardW, cardH)) return i;
+  }
+  return -1;
+}
+
+// ============================================================
+// === 웨이브 시스템 ===
+// ============================================================
+function startGame() {
+  gameState.phase = 'playing';
+  gameState.wave = 0;
+  startNextWave();
+}
+
+function startNextWave() {
+  gameState.wave++;
+  if (gameState.wave > CONFIG.TOTAL_WAVES) {
+    triggerVictory();
+    return;
+  }
+  const waveData = WAVE_DATA[gameState.wave - 1];
+  // 적 큐 생성
+  const queue = [];
+  for (const [type, count] of Object.entries(waveData.enemies)) {
+    for (let i = 0; i < count; i++) queue.push(type);
+  }
+  // 셔플
+  for (let i = queue.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [queue[i], queue[j]] = [queue[j], queue[i]];
+  }
+  gameState.waveEnemyQueue = queue;
+  gameState.waveSpawnTimer = 0;
+  gameState.waveSpawnInterval = waveData.spawnInterval;
+  gameState.allEnemiesSpawned = false;
+  gameState.phase = 'playing';
+  gameState.waveMessage = `웨이브 ${gameState.wave} 시작!`;
+  gameState.waveMessageTimer = 2000;
+}
+
+function checkWaveClear() {
+  if (gameState.allEnemiesSpawned && gameState.enemies.length === 0) {
+    const bonus = gameState.wave * 10;
+    gameState.gold += bonus;
+    gameState.totalGoldEarned += bonus;
+    gameState.waveMessage = `웨이브 클리어! +${bonus}G`;
+    gameState.waveMessageTimer = 2000;
+    gameState.phase = 'cardSelect';
+    gameState.cardChoices = drawCards(3);
+    gameState.hoveredCard = -1;
+  }
+}
+
+function drawCards(count) {
+  const rarityWeights = { common: 60, rare: 30, epic: 10 };
+  const chosen = [];
+  const available = [...CARD_POOL];
+  for (let i = 0; i < count && available.length > 0; i++) {
+    // 레어리티 기반 가중치 뽑기
+    const totalWeight = available.reduce((s, c) => s + rarityWeights[c.rarity], 0);
+    let r = Math.random() * totalWeight;
+    let idx = 0;
+    for (let j = 0; j < available.length; j++) {
+      r -= rarityWeights[available[j].rarity];
+      if (r <= 0) { idx = j; break; }
+    }
+    chosen.push(available[idx]);
+    available.splice(idx, 1);
+  }
+  return chosen;
+}
+
+function applyCard(card) {
+  card.effect(gameState.player, gameState);
+  createParticles(gameState.player.x, gameState.player.y, '#FFD700', 20);
+}
+
+function startWaveBreak() {
+  if (gameState.wave >= CONFIG.TOTAL_WAVES) {
+    triggerVictory();
+    return;
+  }
+  gameState.phase = 'waveBreak';
+  gameState.breakTimer = CONFIG.WAVE_BREAK_TIME;
+}
+
+function triggerVictory() {
+  gameState.finalKills = gameState.totalKills;
+  gameState.finalGold = gameState.totalGoldEarned;
+  gameState.finalWave = gameState.wave;
+  gameState.finalBaseHp = gameState.base.hp;
+  gameState.phase = 'victory';
+}
+
+function triggerGameOver() {
+  gameState.finalKills = gameState.totalKills;
+  gameState.finalGold = gameState.totalGoldEarned;
+  gameState.finalWave = gameState.wave;
+  gameState.phase = 'gameOver';
+}
+
+// ============================================================
+// === 건설 / 소환 ===
+// ============================================================
+function tryBuild(cx, cy) {
+  const mode = gameState.buildMode;
+  if (!mode) return;
+  const type = getBuildModeType();
+
+  if (mode === '1' || mode === '2' || mode === '3') {
+    // 타워: 슬롯에만 배치
+    const cost = getTowerCost(type);
+    if (gameState.gold < cost) {
+      gameState.waveMessage = '골드가 부족합니다!';
+      gameState.waveMessageTimer = 1000;
+      return;
+    }
+    for (const slot of gameState.towerSlots) {
+      if (!slot.occupied && pointInCircle(cx, cy, slot)) {
+        slot.occupied = true;
+        const tower = createTower(type, slot.x, slot.y);
+        slot.tower = tower;
+        gameState.towers.push(tower);
+        gameState.gold -= cost;
+        createParticles(slot.x, slot.y, TOWER_TYPES[type].color, 10);
+        gameState.buildMode = null;
+        return;
+      }
+    }
+  } else if (mode === '4' || mode === '5') {
+    // 병력: 맵 아무 곳
+    const cost = getAllyCost(type);
+    if (gameState.gold < cost) {
+      gameState.waveMessage = '골드가 부족합니다!';
+      gameState.waveMessageTimer = 1000;
+      return;
+    }
+    // 슬롯이나 본진 위에 소환 불가
+    const baseDist = dist({ x: cx, y: cy }, gameState.base);
+    if (baseDist < CONFIG.BASE_SIZE / 2 + 20) return;
+    gameState.allies.push(createAlly(type, cx, cy));
+    gameState.gold -= cost;
+    createParticles(cx, cy, ALLY_TYPES[type].color, 10);
+    gameState.buildMode = null;
+  }
+}
+
+// ============================================================
+// === 업데이트 함수 ===
+// ============================================================
+function updatePlayer(dt) {
+  const p = gameState.player;
+  let dx = 0, dy = 0;
+  if (keys['w'] || keys['arrowup'])    dy -= 1;
+  if (keys['s'] || keys['arrowdown'])  dy += 1;
+  if (keys['a'] || keys['arrowleft'])  dx -= 1;
+  if (keys['d'] || keys['arrowright']) dx += 1;
+  if (dx !== 0 && dy !== 0) { dx *= 0.707; dy *= 0.707; }
+  p.x = Math.max(p.radius, Math.min(CONFIG.CANVAS_WIDTH - p.radius,  p.x + dx * p.speed));
+  p.y = Math.max(p.radius, Math.min(CONFIG.CANVAS_HEIGHT - p.radius, p.y + dy * p.speed));
+
+  // 자동 공격
+  const now = performance.now();
+  if (now - p.lastAttackTime >= p.attackSpeed) {
+    const target = findNearestEnemy(p, p.attackRange);
+    if (target) {
+      p.lastAttackTime = now;
+      let dmg = p.attack;
+      if (Math.random() < (p.critChance || 0)) dmg *= 2;
+      const proj = createProjectile(p, target, dmg, 10, CONFIG.COLORS.PLAYER, 0, p.piercing || 1);
+      gameState.projectiles.push(proj);
+    }
+  }
+
+  // HP 재생
+  if (p.hpRegen > 0) {
+    gameState.regenTimer += dt;
+    if (gameState.regenTimer >= 1000) {
+      gameState.regenTimer -= 1000;
+      p.hp = Math.min(p.maxHp, p.hp + p.hpRegen);
+    }
+  }
+
+  // 골드 수집
+  const collectR = p.collectRange || 50;
+  gameState.goldDrops = gameState.goldDrops.filter(g => {
+    if (dist(p, g) < collectR) {
+      const earned = Math.floor(g.amount * (p.goldMultiplier || 1));
+      gameState.gold += earned;
+      gameState.totalGoldEarned += earned;
+      createParticles(g.x, g.y, CONFIG.COLORS.GOLD_DROP, 5);
+      return false;
+    }
+    return true;
+  });
+}
+
+function findNearestEnemy(from, range) {
+  let nearest = null, nearestDist = range;
+  for (const e of gameState.enemies) {
+    const d = dist(from, e);
+    if (d < nearestDist) { nearestDist = d; nearest = e; }
+  }
+  return nearest;
+}
+
+function updateEnemies(dt) {
+  const now = performance.now();
+  for (const e of gameState.enemies) {
+    // 타겟 결정: 가장 가까운 아군/플레이어, 없으면 본진
+    let target = findNearestAllyOrPlayer(e);
+    let targetIsBase = false;
+    if (!target) { target = gameState.base; targetIsBase = true; }
+
+    const d = dist(e, target);
+    const engageRange = targetIsBase
+      ? (CONFIG.BASE_SIZE / 2 + e.radius)
+      : ((target.radius || 20) + e.radius);
+
+    if (d > engageRange + 2) {
+      // 이동
+      const angle = Math.atan2(target.y - e.y, target.x - e.x);
+      e.x += Math.cos(angle) * e.speed;
+      e.y += Math.sin(angle) * e.speed;
+    } else {
+      // 공격
+      if (now - e.lastAttackTime >= e.attackSpeed) {
+        e.lastAttackTime = now;
+        if (targetIsBase) {
+          gameState.base.hp -= e.attack;
+          createParticles(gameState.base.x, gameState.base.y, '#FF0000', 4);
+          if (gameState.base.hp <= 0) { triggerGameOver(); }
+        } else {
+          target.hp -= e.attack;
+          createParticles(target.x, target.y, '#FF4444', 4);
+        }
+      }
+    }
+  }
+}
+
+function findNearestAllyOrPlayer(enemy) {
+  let nearest = null, nearestDist = Infinity;
+  const candidates = [...gameState.allies, gameState.player];
+  for (const c of candidates) {
+    const d = dist(enemy, c);
+    if (d < nearestDist) { nearestDist = d; nearest = c; }
+  }
+  return nearest;
+}
+
+function updateTowers(dt) {
+  const now = performance.now();
+  for (const t of gameState.towers) {
+    if (now - t.lastAttackTime >= t.attackSpeed) {
+      const target = findNearestEnemy(t, t.attackRange);
+      if (target) {
+        t.lastAttackTime = now;
+        const proj = createProjectile(
+          { x: t.x, y: t.y, fromTower: true },
+          target, t.attack, 8, t.color, t.splashRadius, 1
+        );
+        gameState.projectiles.push(proj);
+      }
+    }
+  }
+}
+
+function updateAllies(dt) {
+  const now = performance.now();
+  for (const a of gameState.allies) {
+    let target = findNearestEnemy(a, Infinity);
+    if (!target) continue;
+    const d = dist(a, target);
+    const engageRange = a.attackRange + target.radius;
+    if (d > engageRange + 2) {
+      // 이동
+      const angle = Math.atan2(target.y - a.y, target.x - a.x);
+      a.x += Math.cos(angle) * a.speed;
+      a.y += Math.sin(angle) * a.speed;
+    } else {
+      // 공격
+      if (now - a.lastAttackTime >= a.attackSpeed) {
+        a.lastAttackTime = now;
+        if (a.attackRange <= 35) {
+          // 근접
+          target.hp -= a.attack;
+          createParticles(target.x, target.y, a.color, 3);
+        } else {
+          const proj = createProjectile({ x: a.x, y: a.y }, target, a.attack, 9, a.color, 0, 1);
+          gameState.projectiles.push(proj);
+        }
+      }
+    }
+  }
+  // 죽은 아군 제거
+  gameState.allies = gameState.allies.filter(a => a.hp > 0);
+}
+
+function updateProjectiles() {
+  const toRemove = [];
+  for (let i = 0; i < gameState.projectiles.length; i++) {
+    const p = gameState.projectiles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.lifetime--;
+    if (p.lifetime <= 0 ||
+        p.x < -50 || p.x > CONFIG.CANVAS_WIDTH + 50 ||
+        p.y < -50 || p.y > CONFIG.CANVAS_HEIGHT + 50) {
+      toRemove.push(i);
+      continue;
+    }
+    // 충돌 검사
+    let hit = false;
+    for (const e of gameState.enemies) {
+      if (p.hitEnemies.includes(e)) continue;
+      if (dist(p, e) < p.radius + e.radius) {
+        p.hitEnemies.push(e);
+        // 스플래시
+        if (p.splashRadius > 0) {
+          for (const e2 of gameState.enemies) {
+            if (dist(p, e2) < p.splashRadius) {
+              e2.hp -= p.damage;
+              createParticles(e2.x, e2.y, p.color, 4);
+            }
+          }
+          toRemove.push(i);
+          hit = true;
+          break;
+        } else {
+          e.hp -= p.damage;
+          createParticles(e.x, e.y, p.color, 4);
+          if (p.hitEnemies.length >= p.piercing) {
+            toRemove.push(i);
+            hit = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  // 중복 없이 역순 제거
+  const unique = [...new Set(toRemove)].sort((a, b) => b - a);
+  for (const i of unique) gameState.projectiles.splice(i, 1);
+
+  // 죽은 적 처리
+  const dead = gameState.enemies.filter(e => e.hp <= 0);
+  for (const e of dead) {
+    createGoldDrop(e.x, e.y, e.goldDrop);
+    createParticles(e.x, e.y, e.color, 12);
+    gameState.totalKills++;
+    gameState.score += e.goldDrop * 2;
+  }
+  gameState.enemies = gameState.enemies.filter(e => e.hp > 0);
+}
+
+function updateParticles() {
+  for (const p of gameState.particles) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.lifetime--;
+    p.alpha = p.lifetime / 40;
+    p.vy += 0.05;
+  }
+  gameState.particles = gameState.particles.filter(p => p.lifetime > 0);
+}
+
+function updateGoldDrops() {
+  gameState.goldDrops = gameState.goldDrops.filter(g => {
+    g.lifetime--;
+    return g.lifetime > 0;
+  });
+}
+
+function updateWaveSpawn(dt) {
+  if (gameState.allEnemiesSpawned) return;
+  gameState.waveSpawnTimer += dt;
+  if (gameState.waveSpawnTimer >= gameState.waveSpawnInterval) {
+    gameState.waveSpawnTimer -= gameState.waveSpawnInterval;
+    if (gameState.waveEnemyQueue.length > 0) {
+      const type = gameState.waveEnemyQueue.shift();
+      gameState.enemies.push(createEnemy(type));
+    }
+    if (gameState.waveEnemyQueue.length === 0) {
+      gameState.allEnemiesSpawned = true;
+    }
+  }
+}
+
+function update(dt) {
+  if (dt > 100) dt = 100; // 탭 전환 등 큰 dt 방지
+
+  // 웨이브 메시지 타이머
+  if (gameState.waveMessageTimer > 0) gameState.waveMessageTimer -= dt;
+
+  if (gameState.phase === 'playing') {
+    updatePlayer(dt);
+    updateWaveSpawn(dt);
+    updateEnemies(dt);
+    updateTowers(dt);
+    updateAllies(dt);
+    updateProjectiles();
+    updateParticles();
+    updateGoldDrops();
+    checkWaveClear();
+  } else if (gameState.phase === 'waveBreak') {
+    updatePlayer(dt);
+    updateParticles();
+    gameState.breakTimer -= dt;
+    if (gameState.breakTimer <= 0) {
+      startNextWave();
+    }
+  } else if (gameState.phase === 'cardSelect') {
+    updateParticles();
+  }
+}
+
+// ============================================================
+// === 렌더링 함수 ===
+// ============================================================
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = CONFIG.CANVAS_WIDTH;
+canvas.height = CONFIG.CANVAS_HEIGHT;
+
+// 캔버스 크기 조절
+function resizeCanvas() {
+  const ratio = CONFIG.CANVAS_WIDTH / CONFIG.CANVAS_HEIGHT;
+  const ww = window.innerWidth, wh = window.innerHeight;
+  let w = ww, h = ww / ratio;
+  if (h > wh) { h = wh; w = wh * ratio; }
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function renderBackground() {
+  ctx.fillStyle = CONFIG.COLORS.BACKGROUND;
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+  // 그리드
+  ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+  ctx.lineWidth = 1;
+  const tile = CONFIG.MAP_TILE_SIZE;
+  for (let x = 0; x <= CONFIG.CANVAS_WIDTH; x += tile) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CONFIG.CANVAS_HEIGHT); ctx.stroke();
+  }
+  for (let y = 0; y <= CONFIG.CANVAS_HEIGHT; y += tile) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CONFIG.CANVAS_WIDTH, y); ctx.stroke();
+  }
+}
+
+function renderBase() {
+  const b = gameState.base;
+  const hs = b.size / 2;
+  // 그림자
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(b.x - hs + 4, b.y - hs + 4, b.size, b.size);
+  // 본진 본체
+  ctx.fillStyle = CONFIG.COLORS.BASE;
+  ctx.fillRect(b.x - hs, b.y - hs, b.size, b.size);
+  // 성벽 테두리
+  ctx.strokeStyle = '#5C2F0A';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(b.x - hs, b.y - hs, b.size, b.size);
+  // 성문 (아래쪽)
+  ctx.fillStyle = '#3a1a05';
+  ctx.fillRect(b.x - 12, b.y + hs - 20, 24, 20);
+  // 깃발
+  ctx.fillStyle = '#FFD700';
+  ctx.beginPath(); ctx.moveTo(b.x, b.y - hs - 15); ctx.lineTo(b.x + 12, b.y - hs - 8); ctx.lineTo(b.x, b.y - hs); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(b.x, b.y - hs - 15); ctx.lineTo(b.x, b.y - hs); ctx.stroke();
+  // 텍스트
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 11px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('본진', b.x, b.y + 4);
+  // HP 바
+  renderHpBar(b.x - hs, b.y + hs + 6, b.size, 8, b.hp, b.maxHp);
+}
+
+function renderPlayer() {
+  const p = gameState.player;
+  // 공격 범위 표시
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.attackRange, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(65, 105, 225, 0.2)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // 그림자
+  ctx.beginPath(); ctx.arc(p.x + 3, p.y + 3, p.radius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+  // 본체
+  ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+  ctx.fillStyle = CONFIG.COLORS.PLAYER; ctx.fill();
+  ctx.strokeStyle = '#87CEEB'; ctx.lineWidth = 2; ctx.stroke();
+  // 눈
+  ctx.fillStyle = '#FFF';
+  ctx.beginPath(); ctx.arc(p.x - 5, p.y - 3, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(p.x + 5, p.y - 3, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(p.x - 5, p.y - 3, 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(p.x + 5, p.y - 3, 1.5, 0, Math.PI * 2); ctx.fill();
+  // HP 바
+  renderHpBar(p.x - p.radius, p.y + p.radius + 3, p.radius * 2, 5, p.hp, p.maxHp);
+}
+
+function renderEnemies() {
+  for (const e of gameState.enemies) {
+    // 그림자
+    ctx.beginPath(); ctx.arc(e.x + 2, e.y + 2, e.radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+    // 본체
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+    ctx.fillStyle = e.color; ctx.fill();
+    ctx.strokeStyle = lightenColor(e.color, 40); ctx.lineWidth = 1.5; ctx.stroke();
+    // 보스: 외곽선 강조
+    if (e.type === 'boss') {
+      ctx.beginPath(); ctx.arc(e.x, e.y, e.radius + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FF00FF'; ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+    }
+    // HP 바
+    renderHpBar(e.x - e.radius, e.y + e.radius + 3, e.radius * 2, 4, e.hp, e.maxHp);
+    // 이름 (보스만)
+    if (e.type === 'boss') {
+      ctx.fillStyle = '#FF00FF';
+      ctx.font = 'bold 10px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText(e.name, e.x, e.y - e.radius - 5);
+    }
+  }
+}
+
+function renderTowers() {
+  // 건설 슬롯
+  for (const slot of gameState.towerSlots) {
+    if (!slot.occupied) {
+      ctx.beginPath(); ctx.arc(slot.x, slot.y, slot.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  // 타워 렌더링
+  for (const t of gameState.towers) {
+    // 공격 범위
+    ctx.beginPath(); ctx.arc(t.x, t.y, t.attackRange, 0, Math.PI * 2);
+    ctx.strokeStyle = `${t.color}30`; ctx.lineWidth = 1; ctx.stroke();
+    // 기반
+    ctx.fillStyle = '#333';
+    ctx.beginPath(); ctx.arc(t.x, t.y, t.radius + 4, 0, Math.PI * 2);
+    ctx.fill();
+    // 본체
+    ctx.beginPath(); ctx.arc(t.x, t.y, t.radius, 0, Math.PI * 2);
+    ctx.fillStyle = t.color; ctx.fill();
+    ctx.strokeStyle = '#FFF'; ctx.lineWidth = 1.5; ctx.stroke();
+    // 포신
+    ctx.strokeStyle = '#AAA'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.x + t.radius + 6, t.y); ctx.stroke();
+    // 이름
+    ctx.fillStyle = '#FFF'; ctx.font = '9px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(t.name.substring(0, 2), t.x, t.y + 3);
+  }
+}
+
+function renderAllies() {
+  for (const a of gameState.allies) {
+    ctx.beginPath(); ctx.arc(a.x + 2, a.y + 2, a.radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(a.x, a.y, a.radius, 0, Math.PI * 2);
+    ctx.fillStyle = a.color; ctx.fill();
+    ctx.strokeStyle = '#FFF'; ctx.lineWidth = 1.5; ctx.stroke();
+    renderHpBar(a.x - a.radius, a.y + a.radius + 3, a.radius * 2, 4, a.hp, a.maxHp);
+  }
+}
+
+function renderProjectiles() {
+  for (const p of gameState.projectiles) {
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+    ctx.fillStyle = p.color; ctx.fill();
+    // 꼬리 효과
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x - p.vx * 3, p.y - p.vy * 3);
+    ctx.strokeStyle = p.color + '80'; ctx.lineWidth = 2; ctx.stroke();
+  }
+}
+
+function renderParticles() {
+  for (const p of gameState.particles) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.alpha);
+    ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.5, p.radius), 0, Math.PI * 2);
+    ctx.fillStyle = p.color; ctx.fill();
+    ctx.restore();
+  }
+}
+
+function renderGoldDrops() {
+  for (const g of gameState.goldDrops) {
+    const alpha = Math.min(1, g.lifetime / 60);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath(); ctx.arc(g.x, g.y, g.radius, 0, Math.PI * 2);
+    ctx.fillStyle = CONFIG.COLORS.GOLD_DROP; ctx.fill();
+    ctx.strokeStyle = '#FFA500'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#8B6914'; ctx.font = 'bold 8px Arial'; ctx.textAlign = 'center';
+    ctx.fillText('G', g.x, g.y + 3);
+    ctx.restore();
+  }
+}
+
+function renderBuildMode() {
+  if (!gameState.buildMode) return;
+  const mode = gameState.buildMode;
+  const type = getBuildModeType();
+
+  if (mode === '1' || mode === '2' || mode === '3') {
+    // 타워 미리보기 - 슬롯 위에
+    for (const slot of gameState.towerSlots) {
+      if (slot.occupied) continue;
+      const hover = pointInCircle(mouseX, mouseY, slot);
+      const cost = getTowerCost(type);
+      const canAfford = gameState.gold >= cost;
+      ctx.save();
+      ctx.globalAlpha = hover ? 0.8 : 0.4;
+      ctx.beginPath(); ctx.arc(slot.x, slot.y, TOWER_TYPES[type].radius, 0, Math.PI * 2);
+      ctx.fillStyle = canAfford ? TOWER_TYPES[type].color : '#FF0000';
+      ctx.fill();
+      ctx.strokeStyle = '#FFF'; ctx.lineWidth = 2; ctx.stroke();
+      if (hover) {
+        ctx.beginPath(); ctx.arc(slot.x, slot.y, TOWER_TYPES[type].attackRange, 0, Math.PI * 2);
+        ctx.strokeStyle = TOWER_TYPES[type].color + '60'; ctx.lineWidth = 1; ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // 커서 텍스트
+    ctx.fillStyle = '#FFF'; ctx.font = '12px Arial'; ctx.textAlign = 'left';
+    ctx.fillText(`${TOWER_TYPES[type].name} 배치 중 (${getTowerCost(type)}G) - ESC 취소`, 10, CONFIG.CANVAS_HEIGHT - 15);
+  } else {
+    // 병력 미리보기
+    const aType = type;
+    const cost = getAllyCost(aType);
+    const canAfford = gameState.gold >= cost;
+    ctx.save();
+    ctx.globalAlpha = 0.6;
+    ctx.beginPath(); ctx.arc(mouseX, mouseY, ALLY_TYPES[aType].radius, 0, Math.PI * 2);
+    ctx.fillStyle = canAfford ? ALLY_TYPES[aType].color : '#FF0000';
+    ctx.fill();
+    ctx.strokeStyle = '#FFF'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = '#FFF'; ctx.font = '12px Arial'; ctx.textAlign = 'left';
+    ctx.fillText(`${ALLY_TYPES[aType].name} 소환 중 (${cost}G) - ESC 취소`, 10, CONFIG.CANVAS_HEIGHT - 15);
+  }
+}
+
+function renderHpBar(x, y, w, h, hp, maxHp) {
+  const ratio = Math.max(0, hp / maxHp);
+  ctx.fillStyle = CONFIG.COLORS.HP_BAR_BG;
+  ctx.fillRect(x, y, w, h);
+  const fillColor = ratio > 0.5 ? '#00CC00' : ratio > 0.25 ? '#FFAA00' : '#FF2200';
+  ctx.fillStyle = fillColor;
+  ctx.fillRect(x, y, w * ratio, h);
+}
+
+function renderHUD() {
+  const panelH = 80;
+  const panelY = CONFIG.CANVAS_HEIGHT - panelH;
+
+  // 하단 패널
+  ctx.fillStyle = CONFIG.COLORS.UI_PANEL;
+  ctx.fillRect(0, panelY, CONFIG.CANVAS_WIDTH, panelH);
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, panelY); ctx.lineTo(CONFIG.CANVAS_WIDTH, panelY); ctx.stroke();
+
+  // 건설 버튼
+  const items = [
+    { key: '1', label: '화살타워', cost: getTowerCost('arrow'), color: CONFIG.COLORS.TOWER_ARROW },
+    { key: '2', label: '마법타워', cost: getTowerCost('magic'), color: CONFIG.COLORS.TOWER_MAGIC },
+    { key: '3', label: '캐논', cost: getTowerCost('cannon'), color: CONFIG.COLORS.TOWER_CANNON },
+    { key: '4', label: '전사', cost: getAllyCost('warrior'), color: CONFIG.COLORS.ALLY_WARRIOR },
+    { key: '5', label: '궁수', cost: getAllyCost('archer'), color: CONFIG.COLORS.ALLY_ARCHER },
+  ];
+  const btnW = 130, btnH = 52, btnGap = 10;
+  const totalBtnW = items.length * btnW + (items.length - 1) * btnGap;
+  const btnStartX = (CONFIG.CANVAS_WIDTH - totalBtnW) / 2;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const bx = btnStartX + i * (btnW + btnGap);
+    const by = panelY + 14;
+    const isSelected = gameState.buildMode === item.key;
+    const canAfford = gameState.gold >= item.cost;
+
+    ctx.fillStyle = isSelected ? 'rgba(255,255,255,0.25)' : 'rgba(255,255,255,0.08)';
+    ctx.strokeStyle = isSelected ? '#FFD700' : (canAfford ? item.color : '#666');
+    ctx.lineWidth = isSelected ? 2 : 1;
+    roundRect(ctx, bx, by, btnW, btnH, 5);
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = canAfford ? item.color : '#666';
+    ctx.font = 'bold 11px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(`[${item.key}] ${item.label}`, bx + btnW / 2, by + 18);
+    ctx.fillStyle = canAfford ? '#FFD700' : '#FF6666';
+    ctx.font = '10px Arial';
+    ctx.fillText(`💰${item.cost}`, bx + btnW / 2, by + 34);
+  }
+
+  // 상단 HUD
+  ctx.fillStyle = CONFIG.COLORS.UI_PANEL;
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, 55);
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 55); ctx.lineTo(CONFIG.CANVAS_WIDTH, 55); ctx.stroke();
+
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 14px Arial'; ctx.textAlign = 'left';
+  ctx.fillText(`웨이브: ${gameState.wave}/${CONFIG.TOTAL_WAVES}`, 15, 22);
+  ctx.fillText(`적: ${gameState.enemies.length}`, 15, 42);
+
+  // 플레이어 HP
+  ctx.fillText('HP', 200, 22);
+  renderHpBar(230, 10, 150, 14, gameState.player.hp, gameState.player.maxHp);
+  ctx.fillStyle = '#FFF'; ctx.font = '11px Arial';
+  ctx.fillText(`${Math.ceil(gameState.player.hp)}/${gameState.player.maxHp}`, 235, 39);
+
+  // 본진 HP
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 14px Arial'; ctx.textAlign = 'left';
+  ctx.fillText('본진', 420, 22);
+  renderHpBar(460, 10, 150, 14, gameState.base.hp, gameState.base.maxHp);
+  ctx.fillStyle = '#FFF'; ctx.font = '11px Arial';
+  ctx.fillText(`${Math.ceil(gameState.base.hp)}/${gameState.base.maxHp}`, 465, 39);
+
+  // 골드
+  ctx.fillStyle = '#FFD700'; ctx.font = 'bold 18px Arial'; ctx.textAlign = 'right';
+  ctx.fillText(`💰 ${gameState.gold}`, CONFIG.CANVAS_WIDTH - 15, 25);
+
+  // 킬/스코어
+  ctx.fillStyle = '#CCC'; ctx.font = '12px Arial';
+  ctx.fillText(`처치: ${gameState.totalKills}  점수: ${gameState.score}`, CONFIG.CANVAS_WIDTH - 15, 45);
+
+  // 웨이브 브레이크 타이머
+  if (gameState.phase === 'waveBreak') {
+    const sec = Math.ceil(gameState.breakTimer / 1000);
+    ctx.fillStyle = '#7FFF00'; ctx.font = 'bold 14px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(`다음 웨이브까지: ${sec}초 (타워/병력 배치 가능)`, CONFIG.CANVAS_WIDTH / 2, 35);
+  }
+
+  // 조작 안내
+  ctx.fillStyle = 'rgba(200,200,200,0.6)'; ctx.font = '11px Arial'; ctx.textAlign = 'center';
+  ctx.fillText('WASD 이동 | 1~5 건설/소환 | 마우스 클릭 배치 | ESC 취소 | 우클릭 취소', CONFIG.CANVAS_WIDTH / 2, panelY + 72);
+
+  // 웨이브 메시지
+  if (gameState.waveMessageTimer > 0) {
+    const alpha = Math.min(1, gameState.waveMessageTimer / 500);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#FFD700';
+    ctx.font = 'bold 32px Arial';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#000'; ctx.shadowBlur = 6;
+    ctx.fillText(gameState.waveMessage, CONFIG.CANVAS_WIDTH / 2, CONFIG.CANVAS_HEIGHT / 2 - 60);
+    ctx.restore();
+  }
+}
+
+function renderCardSelect() {
+  // 반투명 오버레이
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+  const cards = gameState.cardChoices;
+  const cardW = 200, cardH = 280;
+  const gap = 40;
+  const totalW = cards.length * cardW + (cards.length - 1) * gap;
+  const startX = CONFIG.CANVAS_WIDTH / 2 - totalW / 2;
+  const startY = CONFIG.CANVAS_HEIGHT / 2 - cardH / 2;
+
+  // 제목
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 28px Arial';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 8;
+  ctx.fillText('⭐ 업그레이드를 선택하세요! ⭐', CONFIG.CANVAS_WIDTH / 2, startY - 30);
+  ctx.shadowBlur = 0;
+
+  const rarityColors = { common: '#aaaaaa', rare: '#4488ff', epic: '#cc44ff' };
+  const rarityNames  = { common: 'Common',  rare: 'Rare',    epic: 'Epic' };
+
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    const cx = startX + i * (cardW + gap);
+    const cy = startY;
+    const hovered = gameState.hoveredCard === i;
+    const offsetY = hovered ? -12 : 0;
+
+    // 카드 배경
+    ctx.save();
+    if (hovered) { ctx.shadowColor = card.color; ctx.shadowBlur = 20; }
+    ctx.fillStyle = hovered ? CONFIG.COLORS.CARD_HOVER : CONFIG.COLORS.CARD_BG;
+    roundRect(ctx, cx, cy + offsetY, cardW, cardH, 12);
+    ctx.fill();
+    // 테두리
+    ctx.strokeStyle = hovered ? card.color : CONFIG.COLORS.CARD_BORDER;
+    ctx.lineWidth = hovered ? 3 : 1.5;
+    roundRect(ctx, cx, cy + offsetY, cardW, cardH, 12);
+    ctx.stroke();
+    ctx.restore();
+
+    // 레어리티 색 상단 바
+    ctx.fillStyle = rarityColors[card.rarity];
+    ctx.fillRect(cx + 12, cy + offsetY + 8, cardW - 24, 4);
+
+    // 아이콘
+    ctx.font = '48px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(card.icon, cx + cardW / 2, cy + offsetY + 80);
+
+    // 이름
+    ctx.fillStyle = '#FFF';
+    ctx.font = 'bold 16px Arial';
+    ctx.fillText(card.name, cx + cardW / 2, cy + offsetY + 115);
+
+    // 설명
+    ctx.fillStyle = '#CCC';
+    ctx.font = '13px Arial';
+    wrapText(ctx, card.description, cx + cardW / 2, cy + offsetY + 145, cardW - 24, 18);
+
+    // 레어리티 배지
+    ctx.fillStyle = rarityColors[card.rarity];
+    ctx.font = 'bold 11px Arial';
+    ctx.fillText(`▸ ${rarityNames[card.rarity]}`, cx + cardW / 2, cy + offsetY + 210);
+
+    // 선택 버튼
+    const btnY = cy + offsetY + cardH - 48;
+    ctx.fillStyle = hovered ? card.color : '#333';
+    roundRect(ctx, cx + 20, btnY, cardW - 40, 34, 6);
+    ctx.fill();
+    ctx.fillStyle = '#FFF'; ctx.font = 'bold 14px Arial';
+    ctx.fillText('선택', cx + cardW / 2, btnY + 22);
+  }
+}
+
+function renderMenu() {
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+  // 별 배경
+  ctx.fillStyle = '#FFF';
+  for (let i = 0; i < 80; i++) {
+    const sx = (i * 157 + 37) % CONFIG.CANVAS_WIDTH;
+    const sy = (i * 293 + 71) % CONFIG.CANVAS_HEIGHT;
+    const sr = ((i * 13) % 3) * 0.5 + 0.5;
+    ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI * 2); ctx.fill();
+  }
+
+  const cx = CONFIG.CANVAS_WIDTH / 2;
+  const cy = CONFIG.CANVAS_HEIGHT / 2;
+
+  // 제목 패널
+  ctx.fillStyle = 'rgba(10,10,40,0.85)';
+  roundRect(ctx, cx - 280, cy - 200, 560, 420, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#e94560'; ctx.lineWidth = 2;
+  roundRect(ctx, cx - 280, cy - 200, 560, 420, 16);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 42px Arial';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#e94560'; ctx.shadowBlur = 16;
+  ctx.fillText('🏰 웨이브 디펜스 🏰', cx, cy - 130);
+  ctx.fillStyle = '#CCC';
+  ctx.font = '20px Arial';
+  ctx.shadowBlur = 0;
+  ctx.fillText('로그라이크 데모', cx, cy - 90);
+
+  // 조작법
+  ctx.fillStyle = '#AAA'; ctx.font = '14px Arial';
+  const controls = ['WASD / 방향키 - 이동', '1~5 - 건설/소환 선택', '마우스 클릭 - 배치', 'ESC / 우클릭 - 취소'];
+  controls.forEach((line, i) => ctx.fillText(line, cx, cy - 40 + i * 24));
+
+  // 시작 버튼
+  const btnX = cx - 100, btnY = cy + 20, btnW = 200, btnH = 50;
+  ctx.fillStyle = '#e94560';
+  roundRect(ctx, btnX, btnY, btnW, btnH, 10);
+  ctx.fill();
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 22px Arial';
+  ctx.fillText('게임 시작', cx, btnY + 33);
+
+  ctx.fillStyle = '#666'; ctx.font = '12px Arial';
+  ctx.fillText('Canvas 2D | Vanilla JS | 단일 파일', cx, cy + 190);
+}
+
+function renderGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.8)';
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+  const cx = CONFIG.CANVAS_WIDTH / 2, cy = CONFIG.CANVAS_HEIGHT / 2;
+  ctx.fillStyle = 'rgba(20,0,0,0.9)';
+  roundRect(ctx, cx - 220, cy - 170, 440, 360, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#FF4444'; ctx.lineWidth = 2;
+  roundRect(ctx, cx - 220, cy - 170, 440, 360, 14);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FF4444'; ctx.font = 'bold 38px Arial'; ctx.textAlign = 'center';
+  ctx.fillText('💀 게임 오버 💀', cx, cy - 100);
+
+  ctx.fillStyle = '#FFF'; ctx.font = '18px Arial';
+  ctx.fillText(`도달 웨이브: ${gameState.finalWave} / ${CONFIG.TOTAL_WAVES}`, cx, cy - 40);
+  ctx.fillText(`처치한 적: ${gameState.finalKills}`, cx, cy - 10);
+  ctx.fillText(`획득 골드: ${gameState.finalGold}`, cx, cy + 20);
+
+  // 다시 시작 버튼
+  const bx = cx - 100, by = cy + 60;
+  ctx.fillStyle = '#CC2200';
+  roundRect(ctx, bx, by, 200, 50, 10); ctx.fill();
+  ctx.fillStyle = '#FFF'; ctx.font = 'bold 20px Arial';
+  ctx.fillText('다시 시작', cx, by + 33);
+}
+
+function renderVictory() {
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+
+  const cx = CONFIG.CANVAS_WIDTH / 2, cy = CONFIG.CANVAS_HEIGHT / 2;
+  ctx.fillStyle = 'rgba(0,20,0,0.9)';
+  roundRect(ctx, cx - 240, cy - 190, 480, 400, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#FFD700'; ctx.lineWidth = 2;
+  roundRect(ctx, cx - 240, cy - 190, 480, 400, 14);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFD700'; ctx.font = 'bold 38px Arial'; ctx.textAlign = 'center';
+  ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 16;
+  ctx.fillText('🎉 승리! 🎉', cx, cy - 120);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#7FFF00'; ctx.font = '18px Arial';
+  ctx.fillText('모든 웨이브를 막아냈다!', cx, cy - 75);
+
+  ctx.fillStyle = '#FFF'; ctx.font = '18px Arial';
+  ctx.fillText(`처치한 적: ${gameState.finalKills}`, cx, cy - 35);
+  ctx.fillText(`획득 골드: ${gameState.finalGold}`, cx, cy - 5);
+  ctx.fillText(`남은 본진 HP: ${Math.ceil(gameState.finalBaseHp)}`, cx, cy + 25);
+
+  const bx = cx - 100, by = cy + 70;
+  ctx.fillStyle = '#DAA520';
+  roundRect(ctx, bx, by, 200, 50, 10); ctx.fill();
+  ctx.fillStyle = '#000'; ctx.font = 'bold 20px Arial';
+  ctx.fillText('다시 시작', cx, by + 33);
+}
+
+// ============================================================
+// === 보조 렌더 유틸 ===
+// ============================================================
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function wrapText(ctx, text, x, y, maxW, lineH) {
+  const words = text.split(' ');
+  let line = '';
+  let cy = y;
+  for (const word of words) {
+    const test = line + word + ' ';
+    if (ctx.measureText(test).width > maxW && line !== '') {
+      ctx.fillText(line.trim(), x, cy);
+      line = word + ' ';
+      cy += lineH;
+    } else {
+      line = test;
+    }
+  }
+  if (line) ctx.fillText(line.trim(), x, cy);
+}
+
+function lightenColor(hex, amount) {
+  const num = parseInt(hex.replace('#', ''), 16);
+  const r = Math.min(255, (num >> 16) + amount);
+  const g = Math.min(255, ((num >> 8) & 0xff) + amount);
+  const b = Math.min(255, (num & 0xff) + amount);
+  return `rgb(${r},${g},${b})`;
+}
+
+// ============================================================
+// === 메인 렌더 ===
+// ============================================================
+function render() {
+  if (gameState.phase === 'menu') { renderMenu(); return; }
+  if (gameState.phase === 'gameOver') { renderBackground(); renderBase(); renderGameOver(); return; }
+  if (gameState.phase === 'victory') { renderBackground(); renderBase(); renderVictory(); return; }
+
+  renderBackground();
+  renderGoldDrops();
+  renderBase();
+  renderTowers();
+  renderAllies();
+  renderEnemies();
+  renderPlayer();
+  renderProjectiles();
+  renderParticles();
+  renderHUD();
+  renderBuildMode();
+  if (gameState.phase === 'cardSelect') renderCardSelect();
+}
+
+// ============================================================
+// === 메인 루프 ===
+// ============================================================
+let lastTimestamp = 0;
+
+function gameLoop(timestamp) {
+  const dt = lastTimestamp === 0 ? 16 : timestamp - lastTimestamp;
+  lastTimestamp = timestamp;
+  update(dt);
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+// ============================================================
+// === 초기화 ===
+// ============================================================
+function init() {
+  gameState = createInitialGameState();
+  canvas.addEventListener('mousemove', handleMouseMove);
+  canvas.addEventListener('click', handleMouseClick);
+  canvas.addEventListener('contextmenu', handleContextMenu);
+  document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('keyup', handleKeyUp);
+  requestAnimationFrame(gameLoop);
+}
+
+window.onload = init;
+</script>
+</body>
+</html>
